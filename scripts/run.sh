@@ -23,19 +23,6 @@ test_cpu() {
     python -m opd.preflight "$pilot" --numerical
     python -m opd.check "$pilot"
 }
-run_eval() {
-    for split in dev healthy; do
-        python -m opd.pipeline evaluate --config "$formal" --variant "$1" --split "$split"
-    done
-}
-run_report() {
-    step=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["step"])' "$WORK/formal/CURRENT.json")
-    dir="$WORK/reports/step-$step"
-    mkdir -p "$dir"
-    for split in dev healthy; do
-        python -m opd.report "$formal" --step "$step" --split "$split" --out "$dir"
-    done
-}
 case "$action" in
     cpu) test_cpu ;;
     gpu)
@@ -50,14 +37,27 @@ case "$action" in
         fi
         python -m opd.pipeline train --config "$pilot" --until 4
         ;;
-    before) run_eval base ;;
-    train)
-        case "${2:-}" in
-            16|32|51) python -m opd.pipeline train --config "$formal" --until "$2" ;;
+    before) python -m opd.pipeline before --config "$formal" ;;
+    study|train)
+        target=${2:-51}
+        if [[ "$action" == train && -z "${2:-}" ]]; then
+            echo "Specify train 16/32/51 or use study for the full schedule." >&2
+            exit 2
+        fi
+        case "$target" in
+            16|32|51) python -m opd.pipeline study --config "$formal" --until "$target" ;;
             *) echo "Select a cumulative TRAIN count: 16, 32, or 51." >&2; exit 2 ;;
         esac
         ;;
-    after) run_eval trained; run_report ;;
-    report) run_report ;;
-    *) echo "Usage: bash scripts/run.sh cpu | gpu [length] | pilot | before | train 16/32/51 | after | report" >&2; exit 2 ;;
+    after)
+        step=$(python -c 'import json,sys;print(json.load(open(sys.argv[1]))["step"])' "$WORK/formal/CURRENT.json")
+        case "$step" in
+            8|16) target=$((2*step)) ;;
+            26) target=51 ;;
+            *) echo "Resume study to a milestone first." >&2; exit 2 ;;
+        esac
+        python -m opd.pipeline study --config "$formal" --until "$target" ;;
+    finalize) python -m opd.pipeline finalize --config "$formal" ;;
+    report) python -m opd.results "$formal" ;;
+    *) echo "Usage: bash scripts/run.sh cpu | gpu [length] | pilot | before | study [16/32/51] | finalize | report" >&2; exit 2 ;;
 esac

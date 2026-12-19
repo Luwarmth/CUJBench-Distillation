@@ -37,7 +37,7 @@ def setup(args):
         asset = json.loads((META/"release.json").read_bytes())["benchmark"]
         bundle = args.archive or work/asset["file"]
         if not bundle.is_file():
-            raise FileNotFoundError(f"Download the private Release asset {asset['file']} to {work} or pass --benchmark")
+            raise FileNotFoundError(f"Download the Release asset {asset['file']} to {work} or pass --benchmark")
         if digest(bundle)!=asset["sha256"]:
             raise ValueError("Incorrect release archive. Check SHA256SUMS before trying again.")
         unpack(dataset,bundle)
@@ -70,7 +70,7 @@ def cli():
         p.add_argument("--"+key,type=Path,required=True)
     data=p.add_mutually_exclusive_group()
     data.add_argument("--benchmark",type=Path,help="Existing compatible CUJBench root")
-    data.add_argument("--archive",type=Path,help="Path to the private release tarball")
+    data.add_argument("--archive",type=Path,help="Path to the benchmark release tarball")
     p.add_argument("--tools",type=Path,help="Directory previously created by opd.runtime")
     p.add_argument("--cache",type=Path,help="Override tool archive cache directory")
     p.add_argument("--bundle",type=Path,help="Use an offline package tar from opd.runtime")

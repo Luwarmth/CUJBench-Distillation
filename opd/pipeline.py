@@ -15,16 +15,11 @@ from .assets import digest, META
 from .check import check
 from .core import Turn, annotate, score, update
 from .models import load, snapshot, restore, trainable
+from .monitor import movement, signals
+from .progress import commit_step, frozen_model, history, write_json
 from .runner import ROOT, SPLIT, run_case
 from .sample import make_callback
 from .hardware import inspect_gpus
-
-
-def write_json(path, obj):
-    path = Path(path)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(obj,indent=2,ensure_ascii=False,allow_nan=False),encoding="utf8")
-    os.replace(tmp,path)
 
 
 def identity(cfg):
@@ -53,19 +48,19 @@ def student_for(cfg, previous):
     return model
 
 
-def checkpoint(work, fingerprint):
-    current=work/"CURRENT.json"
-    if not current.is_file():
+def checkpoint(work, fingerprint, step=None):
+    entries = history(work, fingerprint)
+    if not entries and step is None:
         return None
-    marker=json.loads(current.read_bytes())
-    name=marker["file"]
-    if Path(name).name!=name or not name.endswith(".pt"):
-        raise ValueError("Bad checkpoint name")
-    p=work/name
+    if step is not None and not 1 <= step <= len(entries):
+        raise ValueError("Requested checkpoint is not committed")
+    marker=entries[-1 if step is None else step-1]
+    p=work/marker["file"]
     if digest(p)!=marker["sha256"]:
         raise ValueError("Checkpoint checksum mismatch")
     state=torch.load(p,map_location="cpu",weights_only=True)
-    if state["identity"]!=fingerprint or state["cases"]!=SPLIT["train"][:len(state["cases"])]:
+    if (state["step"]!=marker["step"] or state["identity"]!=fingerprint
+            or state["cases"]!=SPLIT["train"][:len(state["cases"])]):
         raise ValueError("Config, source, weights or train order changed")
     return state
 
@@ -143,10 +138,22 @@ def run_batch(cfg, previous, cases, folder, fingerprint, resident=None):
     optimizer=torch.optim.AdamW(trainable(model).values(),lr=cfg["learning_rate"],weight_decay=0)
     if previous:
         optimizer.load_state_dict(previous["optimizer"])
-    stats=update(model,optimizer,turns,version,cfg["context_limit"],cfg["chunk"],cfg["replay_tolerance"])
+    signal = signals(turns)
+    try:
+        stats=update(model,optimizer,turns,version,cfg["context_limit"],cfg["chunk"],cfg["replay_tolerance"])
+    except (ValueError, FloatingPointError, RuntimeError) as error:
+        failure = dict(source_step=version, reason=str(error)[:240], committed=False, **signal)
+        if str(error) == "No learning signal":
+            failure["grad_norm"] = 0.0
+        write_json(folder/"failure.json", failure)
+        raise
+    stats.update(signal)
     optimizer.zero_grad(set_to_none=True)
     after=snapshot(model)
-    if not any(not torch.equal(v,before[k]) for k,v in after.items()):
+    stats.update(movement(before, after))
+    if stats["update_l2"] == 0:
+        write_json(folder/"failure.json", dict(**stats, source_step=version,
+                                               reason="No adapter change", committed=False))
         raise ValueError("No adapter change")
     state=dict(step=version+1, cases=done+cases, adapter=after, identity=fingerprint,
                optimizer=optimizer.state_dict(),stats=stats)
@@ -168,15 +175,16 @@ def run_batch(cfg, previous, cases, folder, fingerprint, resident=None):
     dest=work/(folder.name+".pt")
     os.replace(part,dest)
     stats["wall_seconds"]=time.monotonic()-start
-    write_json(folder/"stats.json",stats)
-    write_json(work/"CURRENT.json",dict(file=dest.name,sha256=digest(dest),step=version+1))
+    commit_step(work, fingerprint, dest, stats)
     print(json.dumps(stats),flush=True)
     return restored
 
 
-def train(cfg, until):
+def train(cfg, until, on_commit=None):
     work=Path(cfg["output"])
     work.mkdir(exist_ok=True,parents=True)
+    if (work/"FROZEN.json").exists():
+        raise ValueError("Final checkpoint is frozen. No training after TEST access")
     fingerprint=identity(cfg)
     previous=checkpoint(work,fingerprint)
     k=len(previous["cases"]) if previous else 0
@@ -191,37 +199,111 @@ def train(cfg, until):
         folder=Path(tempfile.mkdtemp(dir=work,prefix=f"train_{k:03}_"))
         previous=run_batch(cfg,previous,batch,folder,fingerprint,resident)
         k+=len(batch)
+        if on_commit:
+            on_commit()
     return previous
 
 
-def evaluate(cfg, split, variant, frozen):
-    if split=="test" and not frozen:
-        raise ValueError("Run TEST only with --frozen after freezing settings")
-    work=Path(cfg["output"])
-    fid=identity(cfg)
-    state=checkpoint(work,fid) if variant=="trained" else None
-    if variant=="trained" and state is None:
-        raise ValueError("Missing trained checkpoint")
-    step=state["step"] if state else 0
-    checkpoint_hash=digest(work/json.loads((work/"CURRENT.json").read_text())["file"]) if state else "base"
-    model=student_for(cfg,state).eval()
-    tok=tokenizer(cfg)
-    root=work/"evaluation"/split/f"{variant}-{step}"
-    root.mkdir(parents=True,exist_ok=True)
-    for rep in (1,2):
-        for case in SPLIT[split]:
-            key=f"{case[:8]}-{rep}"
-            marker=root/(key+".json")
-            if marker.exists():
-                row=json.loads(marker.read_bytes())
-                if (row["identity"],row["case"],row["repeat"],row["weights"])!=(fid,case,rep,checkpoint_hash):
-                    raise ValueError("Different run already in this output directory")
-                continue
-            folder=Path(tempfile.mkdtemp(dir=root,prefix=key+"-"))/"trial"
-            row=run_case(cfg,case,folder,make_callback(model,tok,case,step,cfg["context_limit"],False,[]))
-            row.update(identity=fid, weights=checkpoint_hash, repeat=rep,step=step, raw=str(folder.relative_to(root)/row["directory"]))
-            write_json(marker,row)
-    print("Evaluation",root)
+def evaluate(cfg, split, variant, frozen=False, step=None):
+    """Score independent P0 episodes. Reuse one student across requested splits."""
+    from .report import validate, check_formal
+    splits = (split,) if isinstance(split, str) else tuple(split)
+    if variant not in ("base", "trained") or not splits or not set(splits) <= set(SPLIT):
+        raise ValueError("Invalid evaluation")
+    work, fid = Path(cfg["output"]), identity(cfg)
+    entries = history(work, fid)
+    if variant == "trained":
+        step = len(entries) if step is None else step
+        if not 1 <= step <= len(entries):
+            raise ValueError("Missing trained checkpoint")
+        weights = entries[step-1]["sha256"]
+    else:
+        if step not in (None, 0):
+            raise ValueError("Base evaluation requires step zero")
+        step, weights = 0, "base"
+    if "test" in splits:
+        if not frozen:
+            raise ValueError("TEST requires a frozen final checkpoint")
+        locked = frozen_model(work, fid)
+        if step not in (0, locked["step"]):
+            raise ValueError("TEST requires a frozen final checkpoint")
+    model = tok = None
+    for group in splits:
+        root = work/"evaluation"/group/f"{variant}-{step}"
+        root.mkdir(parents=True, exist_ok=True)
+        for rep in (1, 2):
+            for case in SPLIT[group]:
+                key = f"{case[:8]}-{rep}"
+                marker = root/(key+".json")
+                if marker.exists():
+                    row = json.loads(marker.read_bytes())
+                    validate(row, case, rep, step, fid, weights, group)
+                    check_formal(row, group)
+                    continue
+                if model is None:
+                    state = checkpoint(work, fid, step) if step else None
+                    model = student_for(cfg, state).eval()
+                    del state
+                    tok = tokenizer(cfg)
+                print(f"P0 {group} {variant}-{step} {key}", flush=True)
+                folder = Path(tempfile.mkdtemp(dir=root, prefix=key+"-"))/"trial"
+                callback = make_callback(model, tok, case, step, cfg["context_limit"], False, [])
+                row = run_case(cfg, case, folder, callback)
+                row.update(identity=fid, weights=weights, repeat=rep, step=step, split=group,
+                           raw=str(folder.relative_to(root)/row["directory"]))
+                validate(row, case, rep, step, fid, weights, group)
+                check_formal(row, group)
+                write_json(marker, row)
+                del callback
+        print("Evaluation", root, flush=True)
+
+
+def study(cfg, until=51, *, baseline_train=False):
+    """Run through a requested milestone, backfilling already committed points on restart."""
+    from .progress import MILESTONES, MONITOR, SCHEDULE, verified_stats
+    from .results import publish
+    work, fid = Path(cfg["output"]), identity(cfg)
+    if cfg["batch"] != 2 or until not in (0, *MILESTONES):
+        raise ValueError("Use batch=2 and one of 16, 32 or 51 TRAIN cases")
+    steps = verified_stats(work, history(work, fid))
+    counts = [s["processed"] for s in steps]
+    if tuple(counts) != SCHEDULE[:len(steps)]:
+        raise ValueError("Different training schedule")
+    if counts and counts[-1] > until:
+        raise ValueError("Cannot rewind training. Resume at the same or a later milestone")
+    if (work/"FROZEN.json").exists():
+        raise ValueError("Study has been frozen. Resume finalize or rebuild the report")
+    evaluate(cfg, MONITOR, "base")
+    free(cfg)
+    publish(work, fid)
+    if baseline_train:
+        evaluate(cfg, "train", "base")
+        free(cfg)
+    for target in MILESTONES:
+        if target > until:
+            break
+        if target not in counts:
+            train(cfg, target, on_commit=lambda: publish(work, fid))
+            free(cfg)
+        evaluate(cfg, MONITOR, "trained", step=SCHEDULE.index(target)+1)
+        free(cfg)
+        publish(work, fid, required=target)
+
+
+def finalize(cfg):
+    """Freeze before either TEST run. Always prioritize the held-out comparison."""
+    from .results import publish
+    work, fid = Path(cfg["output"]), identity(cfg)
+    publish(work, fid, required=51)
+    frozen_model(work, fid, create=True)
+    for variant in ("base", "trained"):
+        evaluate(cfg, "test", variant, frozen=True)
+        free(cfg)
+    publish(work, fid, required=51, require_test=True)
+    for variant in ("base", "trained"):
+        evaluate(cfg, "train", variant)
+        free(cfg)
+    publish(work, fid, required=51, require_test=True, complete=True)
 
 
 def smoke(work):
@@ -237,10 +319,10 @@ def smoke(work):
 if __name__=="__main__":
     os.umask(0o077)
     parser=argparse.ArgumentParser()
-    parser.add_argument("action",choices=["smoke","train","evaluate"])
+    parser.add_argument("action",choices=["smoke","train","evaluate","before","study","finalize"])
     parser.add_argument("--config")
     parser.add_argument("--until",type=int)
-    parser.add_argument("--split",choices=["dev","healthy","test"],default="dev")
+    parser.add_argument("--split",choices=list(SPLIT),default="dev")
     parser.add_argument("--variant",choices=["base","trained"],default="base")
     parser.add_argument("--frozen",action="store_true")
     args=parser.parse_args()
@@ -276,5 +358,11 @@ if __name__=="__main__":
             if args.action=="train":
                 if not args.until:parser.error("Pass --until N (total TRAIN cases)")
                 train(cfg,args.until)
+            elif args.action=="before":
+                study(cfg, 0, baseline_train=True)
+            elif args.action=="study":
+                study(cfg, args.until if args.until is not None else 51)
+            elif args.action=="finalize":
+                finalize(cfg)
             else:
                 evaluate(cfg,args.split,args.variant,args.frozen)

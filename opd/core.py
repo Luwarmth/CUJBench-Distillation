@@ -13,6 +13,8 @@ class Turn:
     version: int
     case: str
     teacher: list[float] | None = None
+    # Ordered (category, number of response tokens). Logging only, never a loss mask.
+    segments: list[tuple[str, int]] | None = None
 
     def check(self, version, limit):
         if self.version != version:

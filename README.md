@@ -19,7 +19,7 @@
 umask 077
 git clone https://github.com/Luwarmth/CUJBench-Distillation.git
 cd CUJBench-Distillation
-export WORK="$HOME/cujbench-opd-01"
+export WORK="$HOME/cujbench-opd-monitored"
 export STUDENT=/models/Qwen3.5-9B
 export TEACHER=/models/Qwen3.8-27B
 mkdir -p "$WORK"
@@ -91,25 +91,63 @@ bash scripts/run.sh pilot
 
 先导以初始 9B 调查 2 道 TRAIN，更新并退出，再由另一个进程恢复到累计 4 题。检查 `$WORK/pilot/CURRENT.json` 步数为 2，`train_*/stats.json` 的 `source_step` 分别为 0 和 1，梯度有限非零、回放误差未超阈值。抽查 `sampled.json` 与真实请求、回执、结束标记对应。先导结果不带入正式训练。若 OOM、概率异常、解析失败或频繁超时，保留现场，按[排障说明](MATERIALS.md)定位。
 
-## 5. 正式训练与配对评测
+## 5. 正式训练与中间评测
 
-先跑同一台机器上的原始 9B。再从原始权重开始训练。先导测得的每题耗时决定能做多大，优先留出完整 DEV 和健康题评测时间。
+**请使用 main 分支的最新源码。** v1.0.0 的三个附件继续使用。该标签附带的旧源码没有自动中间评测。已用旧版生成过先导或正式检查点时，请保留原目录并用新 `WORK` 重新准备。只需重用材料和环境，不能沿用旧训练状态。
+
+先导通过后，在同一台机器、同一组 GPU 上使用第 2 节准备的 `formal.json`。正式实验从原始 9B 开始，默认每批 2 题，最后一批 1 题。原始 P0、非思考、每轮最多一次工具调用。中间评测不会把答案、得分或轨迹传给训练。
 
 ```bash
+# 资源允许时，先把原始 9B 的 TRAIN、DEV 和健康题都评完。
 bash scripts/run.sh before
-bash scripts/run.sh train 16
-# 下面两个续训档位按时间选择，数字是累计题数。
-bash scripts/run.sh train 32
-bash scripts/run.sh train 51
-bash scripts/run.sh after
+# 正式训练。自动评测第 0、8、16、26 步，已有合格记录会复用。
+bash scripts/run.sh study
 ```
 
-- 第 16、32、51 题分别对应默认 8、16、26 步。只做小规模时，跑到选定档位直接执行 `after`。以完整检查点和可用时间确定版本，不依据 DEV 分数选最好的一档。
-- 同一配置中断后重发该阶段命令。训练只认 `CURRENT.json` 中校验通过的检查点，未完成的一批会重新采样。评测只复用同一配置、同一权重的已完成记录。
-- `after` 评测最新检查点并生成 `$WORK/reports/step-*/` 下的 `dev.json`、`dev.csv`、`healthy.json`、`healthy.csv`。已有完整评测时可单独执行 `bash scripts/run.sh report`。
-- `before_after.correct` 依次是训练前后根因分类命中次数。DEV 每侧 17 题各 2 遍，共 34 次，另有 2 道健康题各 2 遍。`fixed` 和 `lost` 表示同题同遍改对、改错次数。`disagreement` 是两遍正确性不一致的题数。未有效提交计错，健康题有效但报错与未提交分列。
-- 本入口默认不跑 TEST。冻结配置后才可手动使用 `python -m opd.pipeline evaluate --config "$WORK/formal.json" --variant base --split test --frozen`，再把 `base` 换成 `trained` 运行一次。报告生成见[工程说明](MATERIALS.md)。
+时间有限可以直接执行 `study`。它一定会先在 DEV 和健康题上测原始 9B。原始 9B 的 TRAIN 对照会延后到最终验收，用未经更新的同一底座补齐。两种顺序的总运行数相同。
+
+| 训练进度 | 已更新步数 | 自动评测 | 报告 |
+| --- | ---: | --- | --- |
+| 原始 9B | 0 | DEV 17 题和健康 2 题，各 2 遍 | `reports/overview.html` 的第一个点 |
+| 累计 16 题 | 8 | 相同 38 次 | `reports/step-8/` |
+| 累计 32 题 | 16 | 相同 38 次 | `reports/step-16/` |
+| 累计 51 题 | 26 | 相同 38 次 | `reports/step-26/` |
+
+- 可以先执行 `bash scripts/run.sh study 16`，再执行 `bash scripts/run.sh study 32`、`bash scripts/run.sh study 51`。参数是累计题数。分段与整段使用相同的评测节点。中途因时间不足只能报告已完成的 DEV 结果，不把小规模实验写成最终 TEST。
+- 中断时在同一工作目录重发原命令。恢复会检查训练历史、配置、模型和已完成评测。某个节点缺评测时会读取那个节点的权重补齐。未完成的一批重新采样，未完成的一题重新调查。不要同时运行多份脚本。
+- 保留全部检查点和原始记录。实时查看 `$WORK/reports/overview.html`，每次成功更新及每次完整评测后会刷新。若正在跑下一阶段，表中注明最近完成评测的步数。
+- 兼容旧命令 `train 16/32/51`，现在会自动执行对应的 `study`。到达节点后无需再执行 `after`。请勿用先导的底层 `opd.pipeline train` 命令替代正式流程。
+
+## 6. 冻结最终版本并验收
+
+本轮以完成 51 题训练的第 26 步作为最终模型。请检查 4 个 DEV 与健康题节点完整、无技术异常后再执行。**首次执行会冻结该工作目录，之后不能在该目录追加训练。** 不根据 DEV 或 TEST 成绩更换最终步数。
+
+```bash
+bash scripts/run.sh finalize
+```
+
+1. 校验完整训练历史与 4 个评测节点，记录 `$WORK/formal/FROZEN.json`。
+2. 先测原始 9B 与第 26 步 9B 的 TEST，每侧 17 题各 2 遍。此时已输出 TEST 配对结果，即使后面被打断也能查看。
+3. 独立评测两版模型的 TRAIN，每侧 51 题各 2 遍，已有基线则复用。合并同一权重下的 TRAIN、DEV、TEST，得到 85 道故障题、每版 170 次。另列 2 道健康题、每版 4 次。不再重复跑一遍全量。
+4. 完整流程共 **424 次正式评测**，即 4 × 38 + 2 × 34 + 2 × 102。另有 51 道训练调查。先导、压力探针和技术重试不计入这些数字。两遍贪心解码用于核对稳定性，不能当成两倍独立题。
+
+冻结后如遇中断，直接重跑 `finalize`。只需离线重新生成已有报告时，停止其他写入进程，在同一环境执行 `bash scripts/run.sh report`，不加载模型或启动评测。
+
+## 7. 查看和回传结果
+
+所有报告都在 `$WORK/reports/`，无需安装绘图库或联网。
+
+| 文件 | 用途 |
+| --- | --- |
+| `overview.html` | 双击即可查看的离线报告，含正确率、改对改错、健康控制、训练曲线和动作分段 |
+| `figures/*.svg` | 完整时 14 张可单独放进汇报的矢量图 |
+| `training.csv` | 每次成功更新一行，包括师生分歧、梯度、参数变化、分段计数及耗时 |
+| `validation.csv` | 原始 9B 及三个训练节点的 DEV 与健康题表现 |
+| `summary.json` | 查看 `step`、`comparison_step`、`pending_steps`、`frozen` 和 `complete`。完整验收应为 26、26、空列表、true、true |
+| `step-*/` | 各节点与原始 9B 的配对 JSON 和逐题 CSV。最终目录含 `test`、`train`、`dev`、`healthy` 及 `all_faults` |
+
+主要结论看 TEST。全部故障题含 51 道训练题，仅作补充。健康题误报与未有效提交分列。请结合 DEV 和训练信号解释收敛情况。指标、比较范围和中断处理见[材料与实验口径](MATERIALS.md)。
 
 ## 反馈内容
 
-先反馈机器型号及分配张数、CPU 结果、长短探针是否通过、每卡峰值显存和先导两步耗时。正式跑完回传脱敏报告及失败摘要。原始调查轨迹、权重、实际路径配置和评测真值只保存在受控目录。代码实现和研究口径见[工程说明](MATERIALS.md)。
+先反馈机器型号及分配张数、CPU 结果、长短探针是否通过、每卡峰值显存和先导两步耗时。正式阶段请回传 `overview.html`、`training.csv`、`validation.csv` 和 `summary.json`。如有异常，补充阶段、步数和脱敏错误摘要。逐题 CSV 含场景编号和相对路径，按项目需要单独传递。原始调查轨迹、权重及实际路径配置保留在运行环境。

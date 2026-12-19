@@ -15,7 +15,8 @@ def verify_scores(tokenizer, folder):
     import torch
     from .core import Turn, annotate, score, update
     from .models import Tiny, snapshot, trainable
-    from .sample import render
+    from .monitor import signals
+    from .sample import render, segments, parse
     torch.set_num_threads(1)
     student=Tiny(seed=42, width=8, vocab=len(tokenizer))
     teacher=Tiny(seed=11, width=8, vocab=len(tokenizer))
@@ -32,10 +33,16 @@ def verify_scores(tokenizer, folder):
             x=torch.tensor([prefix+response])
             h=student.model(x).last_hidden_state[0,len(prefix)-1:-1]
             direct=student.head(h).float().log_softmax(-1)[range(len(response)),response]
-            turn=Turn(prefix,response,direct.tolist(),0,"synthetic")
+            opening, = tokenizer.encode("<tool_call>", add_special_tokens=False)
+            message = parse(tokenizer.decode(response, skip_special_tokens=False), request["tools"])
+            turn=Turn(prefix,response,direct.tolist(),0,"synthetic",
+                      segments=segments(response, message, opening, []))
             torch.testing.assert_close(score(student,turn,4),direct,atol=1e-5,rtol=0)
             turns.append(turn)
     annotate(teacher,turns,0,262144,4)
+    parts = signals(turns)["sections"]
+    if not parts["tool"]["tokens"] or not parts["submit"]["tokens"]:
+        raise RuntimeError("Missing XML action categories")
     optimizer=torch.optim.AdamW(trainable(student).values(),lr=1e-3,weight_decay=0)
     info=update(student,optimizer,turns,0,262144,4,1e-5)
     if info["target_tokens"]!=sum(len(t.response) for t in turns) or all(

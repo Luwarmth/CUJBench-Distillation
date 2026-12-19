@@ -72,13 +72,27 @@ python -m opd.runtime --cache "$WORK/tool-cache" --offline --export "$WORK/new-t
 
 固定文本工具、原始 P0、非思考、单轮最多一次工具调用、最多 15 轮调查与 2 轮收尾、每次输出最多 8192 token、完整前缀上限 245760 token、单题 1200 秒含 180 秒收尾预留。训练前后均用本地 9B 贪心解码，模型调用改用 Transformers。历史云端结果只作背景参照，正式比较以本机前后同条件测量为准。
 
-`$WORK/formal/run.json` 保留配置和硬件。`train_*/stats.json` 记录当前批的题目、目标 token 数、梯度、回放误差、时长和各卡峰值。`sampled.json` 记录学生前缀、实际动作、师生概率及版本，仅限内部复核。配对 CSV 里的 `raw_before` 和 `raw_after` 分别相对于 `evaluation/<split>/base-0` 和 `evaluation/<split>/trained-<步数>`。查看工具回执和证据编号后再解释改对或改错的原因，证据编号召回本身不能证明正确的因果关系。
+### 训练信号怎么看
 
-如确需 TEST，两边都加 `--frozen`。两组完成后将 26 改成实际步数。
+- 所有指标都在采样结束后统计。训练仍按每个生成 token 计算原始损失，没有新增奖励或过滤。每批的 `sampled_objective` 是采样得到的优化目标，可正可负。每步的题目、回执和生成长度都会变，不应要求它单调下降。
+- `mean_abs_gap` 为批内 `|A|` 的 token 均值。`active_fraction` 为 `|A| ≥ 0.1` 的 token 占比。0.1 使用自然对数，等价于较大的概率至少是较小者的约 1.105 倍。这是展示阈值，不代表该 token 一定有益。并列展示 0.01 与 1 两个阈值下的占比，便于检查结论是否依赖某个阈值。`active_positive`、`active_negative` 分别计数 `A ≥ 0.1` 和 `A ≤ −0.1`。
+- `grad_norm` 是裁剪前的梯度 L2 范数。`update_l2` 是一次 AdamW 更新前后所有可训练 LoRA 因子差值的整体 L2 范数。`update_rms` 为每个参数变化的均方根。`update_relative` 为变化量相对更新前因子范数的比例，分母为零时留空。它们只描述因子变化，不能直接表示合并后完整 9B 权重的变化。
+- 同一条回复按实际生成的 token 编号切分。工具起始标记之前的文本归入 `text`。解析成功的 XML 调用及其内容按函数名分为调查工具 `tool` 和诊断提交 `submit`。独立结束标记记入 `stop`。无完整调用的自由文本和未构成调用的截断文本也记入 `text`。这里不能观测隐藏推理。分段不修改生成内容、工具回执或训练掩码。无此类 token 的节点留空，不记为零。
+- 报告显示最初三步与最近三步的中位数。梯度、参数更新和分歧同时减弱时，先核对 token 数、动作组成和回放误差，再看 DEV 是否有进步。教师与学生趋同不等同于诊断能力提高。4 个 DEV 点只能展示趋势。
+- 更新时遇到梯度恰好为零、非有限值、回放超限、参数未变化等错误会停止。检查该次 `train_*/failure.json` 和本地日志。失败批次没有提交，不会在曲线上伪造一个成功的更新点。其他阶段如采样或教师打分提前报错，请保留终端错误。
 
-```bash
-python -m opd.report "$WORK/formal.json" --step 26 --split test --out "$WORK/reports/step-26"
-```
+### 报告和恢复
+
+`$WORK/formal/run.json` 保留配置和硬件。`CURRENT.json` 记录已提交的历史、检查点及统计文件摘要。每批的 `train_*/stats.json` 和 `sampled.json` 分别保留统计、原始前缀及生成内容、师生对数概率和分段。恢复只认已提交的记录，不会把中断目录当作新的一步。报告会标注当前训练步及最近完成配对的步数。冻结后 `FROZEN.json` 绑定该次运行、最终权重和历史清单，不能再续训。
+
+评测每道题贪心跑两遍，只有 `p0_eval` 记录进入正式汇总。未有效提交按错误计，技术异常会停止并等待重试。每个节点核对题目、遍次、配置、权重和来源。配对 CSV 里的 `raw_before` 和 `raw_after` 相对于 `formal/evaluation/<split>/base-0` 和 `formal/evaluation/<split>/trained-<步数>`。全量 CSV 按每行的 `split` 定位。
+
+- 故障题沿用原评分器。有效提交且组件、故障类型同时正确才算命中。`before_after` 为两侧命中次数。`fixed`、`lost` 为同题同遍改对、改错次数。`disagreement` 为两遍正确性不一致的题数。`by_repeat` 按遍次列出训练前、后的正确次数。
+- 故障题的证据 ID 召回先按原评分器逐次计算。报告中的 `recall_mean` 沿用有效提交均值，`recall_n` 给出分母，无有效提交则均值留空。`recall_all` 把未提交记零再按全体运行数平均。85 道故障题都有参考证据 ID。召回并不证明证据与根因有因果联系。
+- 两道健康题沿用历史 P0 单列规则。有效提交并明确选择 `component=none`、`type=none` 才通过。SCEN-001 的原始根因为空，不能直接使用该题的 `rc_correct`。有效却未通过与未有效提交分开统计。健康题不进入 170 次故障诊断的分母。
+- 最终优先看 TEST 的同题同遍配对变化。既往全量基线分析已涉及 TEST，故只将它称为本轮训练留出集。最终全量分数包含训练题。不要将重复运行数当作独立样本数，或用 TEST 反复选模型。
+
+运行 `bash scripts/run.sh report` 可以离线重建报告，无需 CUDA 或额外绘图库。完整评测节点的 JSON 与 CSV 存在 `$WORK/reports/step-<步数>/`。仅当有完整配对时才生成该组统计。完整实验的 14 张 SVG 在 `reports/figures/`，`overview.html` 自带图形，可以单文件拷走。
 
 ## 常见阻塞
 

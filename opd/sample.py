@@ -5,6 +5,7 @@ import re
 import uuid
 import torch
 from .core import Turn
+from p0.submission_policy import SUBMIT
 
 MODEL = "Qwen3.5-9B"
 CLOSE = "</tool_call>"
@@ -106,12 +107,26 @@ def decode(model, prefix, maximum, eos, training):
     return response, recorder.logps
 
 
+def segments(response, message, opening, stops):
+    """Partition the actual IDs, including prose before a call. Never re-tokenize the output."""
+    n = len(response)
+    calls = message.get("tool_calls")
+    if calls:
+        offset = response.index(opening)
+        category = "submit" if calls[0]["function"]["name"] == SUBMIT else "tool"
+        return ([("text", offset)] if offset else []) + [(category, n-offset)]
+    stop = int(response[-1] in stops)
+    spans = [("text", n-stop)] if n > stop else []
+    return spans + ([("stop", 1)] if stop else [])
+
+
 def make_callback(model, tok, case, step, limit, training, turns, *, generator=decode):
     markers = ("<|im_end|>", "<|endoftext|>", CLOSE)
     ids = [tok.convert_tokens_to_ids(x) for x in markers]
     if len(set(ids))!=3 or any(i is None or tok.encode(s,add_special_tokens=False)!=[i]
                                for i,s in zip(ids,markers)):
         raise ValueError("Missing Qwen stopping tokens")
+    opening, = tok.encode("<tool_call>", add_special_tokens=False)
 
     def respond(req, budget):
         prefix = render(tok, req)
@@ -125,13 +140,13 @@ def make_callback(model, tok, case, step, limit, training, turns, *, generator=d
             raise ValueError("Invalid response length or token outside the readable vocabulary")
         if any(i in ids for i in y[:-1]):
             raise ValueError("Unexpected tokens after the first stopping token")
-        if training:
-            turn = Turn(prefix, y, logps, step, case)
-            turn.check(step, limit)
-            turns.append(turn)
         ended = y[-1] in ids
         content = tok.decode(y[:-1] if y[-1] in ids[:2] else y, skip_special_tokens=False)
         msg = parse(content, req["tools"], not ended)
+        if training:
+            turn = Turn(prefix, y, logps, step, case, segments=segments(y, msg, opening, ids[:2]))
+            turn.check(step, limit)
+            turns.append(turn)
         reason = "tool_calls" if msg.get("tool_calls") else ("stop" if ended else "length")
         return dict(model=MODEL, choices=[dict(message=msg, finish_reason=reason)],
                     usage=dict(prompt_tokens=len(prefix), completion_tokens=len(y),

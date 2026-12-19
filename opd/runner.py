@@ -9,6 +9,17 @@ ROOT = Path(__file__).resolve().parents[1]
 SPLIT = json.loads((ROOT/"materials/split.json").read_text(encoding="utf8"))
 
 
+def is_correct(case, run, valid, score):
+    if not valid:
+        return False
+    if case in SPLIT["healthy"]:
+        # SCEN-001 has null ground truth. Both controls use the historical
+        # explicit no-fault rule, independently of the fault classifier.
+        submission = json.loads((run/"submission_normalized.json").read_bytes())
+        return submission["component"] == submission["type"] == "none"
+    return bool(score["rc_correct"])
+
+
 def run_case(cfg, case, folder, callback, training=False, synthetic=False):
     if training and synthetic:
         raise ValueError("Synthetic checks cannot be training samples")
@@ -32,12 +43,13 @@ def run_case(cfg, case, folder, callback, training=False, synthetic=False):
             "--output-tokens","8192","--prefix-token-cap","245760","--phase","formal",
             "--output-root",str(folder)]
     old_args, old_path = sys.argv, sys.path[:]
+    phase = "synthetic_check" if synthetic else ("opd_train" if training else "p0_eval")
     try:
         sys.argv = args
         sys.path.insert(0, str(script.parent))
         runpy.run_path(str(script), run_name="__main__", init_globals={
             "opd_generate": callback, "opd_temperature": 1 if training else 0,
-            "opd_phase": "synthetic_check" if synthetic else ("opd_train" if training else "p0_eval")})
+            "opd_phase": phase})
     except SystemExit as e:
         if e.code != 0:
             raise
@@ -45,6 +57,8 @@ def run_case(cfg, case, folder, callback, training=False, synthetic=False):
         sys.argv, sys.path[:] = old_args, old_path
     [run] = folder.iterdir()
     m = json.loads((run/"run_metrics.json").read_text())
+    if (m["phase"], m["scenario_id"]) != (phase, case):
+        raise ValueError("Wrong P0 phase or scenario")
     bad = [r for r in m["requests"] if r.get("transport_error") or r.get("counter_error_type")
            or r.get("upstream_event_error") or len(r.get("model_function_calls",[]))>1]
     if bad or not 0 < m["upstream_model_calls"] <= 17 or not m["usage_complete"]:
@@ -54,11 +68,11 @@ def run_case(cfg, case, folder, callback, training=False, synthetic=False):
         ) and m.get("termination") != "pilot_wall_clock_timeout":
         raise RuntimeError(f"Unexpected Codex exit, inspect {run}")
     score = json.loads((run/"scores.json").read_text())
-    return dict(case=case, submitted=m["submission_valid"], requests=m["upstream_model_calls"],
+    return dict(case=case, phase=phase, submitted=m["submission_valid"], requests=m["upstream_model_calls"],
                 tools=len(m["tool_calls"]), wall_seconds=m["wall_seconds"],
                 termination=m.get("termination"), model_turns_with_tools=sum(
                     bool(r.get("model_function_calls")) for r in m["requests"]),
                 max_prefix=max((r.get("prefix_budget_tokens",0) for r in m["requests"]),default=0),
-                correct=bool(m["submission_valid"] and score["rc_correct"]),
+                correct=is_correct(case, run, m["submission_valid"], score),
                 component=bool(score["component_correct"]), kind=bool(score["type_correct"]),
                 recall=score["evidence_ids_recall"], directory=run.name)
