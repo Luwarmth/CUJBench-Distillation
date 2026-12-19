@@ -1,0 +1,11 @@
+# Separate environment for the snapshot tool server.
+smolagents==1.24.0
+litellm==1.83.14
+fastapi==0.136.1
+uvicorn==0.46.0
+pydantic==2.12.5
+httpx==0.28.1
+jsonschema==4.23.0
+tokenizers==0.22.2
+python-dotenv==1.2.2
+Pillow==12.2.0

@@ -1,0 +1,13 @@
+{
+  "tag": "v1.0.0",
+  "benchmark": {
+    "file": "CUJBench-text-P0-87.tar.gz",
+    "bytes": 9646437,
+    "sha256": "ecdbd4788bdaaaf9fb48781c809b392b3577048dea13c916a14424d3f769bcc8"
+  },
+  "tools": {
+    "file": "CUJBench-tools-linux-x64.tar",
+    "bytes": 139776000,
+    "sha256": "d76ad2d179722b362d5faab4087c33c0451718e5772edc4f54dddd80574f56b8"
+  }
+}

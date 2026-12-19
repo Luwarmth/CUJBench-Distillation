@@ -1,0 +1,24 @@
+{
+  "p0_lf_before_port": {
+    "run_codex_pilot.py": "30399a21a761d54239bdd4eab970677ad5b0f7dc23f3133daf1015620b157f4c",
+    "pilot_scoring.py": "2200d2bae57ee6b43bce4a4631fe4962b424189282c2ed8bd732cf8f943a1fe4",
+    "response_transport.py": "b380df11af076e7c55d07693504783b9a3840f354fa6ada42a73754573cde52a",
+    "cujbench_mcp_stdio.py": "bc1c85f686333c2f28904f743952ff4c860f0f21dde07f0e46400e65a3f583ca",
+    "result_paging.py": "4385d7cc5daa1d1a0de0e956013556af62577c93f0fc9818c57d5f1a0eb4f8a6",
+    "candidate_submit_compat.py": "f656b11b889be88a85f946ca6b087dfc02cf042682b1529c4a165bc1d6d69f85",
+    "progress_notice.py": "eaa999a3658ab0c33a18356dab019ab322c69975a89e50ebe521300b8983afc5",
+    "prefix_budget.py": "4eae5b106185ee090a5b14393d85dac43c197bdbf36cae3922ecaa26c4e3c96c",
+    "submission_policy.py": "354778559125e86425c2fafbdcee4a60dcc81d15c5fa591e7123ae0c2764104f",
+    "tool_page_policy_v2.py": "af8efa79459d4721121b3c378cd5a0a1ba4b994b25ff08dfc61a4b3fdf0c8518"
+  },
+  "split_sha256": "435adc96872018c3514c775a24c65cc96022622c43b212ab7b498bb4eb36a5e4",
+  "reference_9b_tokenizer": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42",
+  "reference_27b_tokenizer": "0997f410c57a1f4e53b09e4be8f4a172d90edd9564368fb0847030937229b9f3",
+  "harness": {
+    "score.py": "5880d7d3480afb4b63697f72cbfdffd95e301b3859d2f4f80fe24264c6fabcde",
+    "schemas.py": "ce2c6e8eaf21761dfaec30078da33a916d3ba29a2e657908e267904afc3ea8d1",
+    "prompts.py": "cdfd1fbac004b8f8ca973211cb937f74bfbf032205cde446a031a0ae1036a6b7"
+  },
+  "template9": "a4aee8afcf2e0711942cf848899be66016f8d14a889ff9ede07bca099c28f715",
+  "split_file": "1114c9d165c60729f2865e1a3cf29e1ea90fe5628b6aa02ca7b0cef8829646ac"
+}
