@@ -11,23 +11,31 @@
 | 八卡常驻遇到显存不足 | 换新工作目录，用 `--profile serial --gpu-count 8` 重做探针。不要截掉历史或减少工具预算 |
 | 只有聊天接口 | 需要另挂载两个完整模型目录。代码在本机给指定的学生 token 评分，不请求推理服务 |
 
-## 1. 取得源码和两个附件
+## 1. 下载源码、两个材料包和校验文件
 
-在有此私有仓库读取权限的环境操作。以下命令适用于 Linux x86_64 和 Bash。SSH 或 HTTPS 克隆均可，下面以已登录的 GitHub CLI 为例。工作区放在代码目录外，替换自己的模型路径。
+源码和 [v1.0.0 附件](https://github.com/Luwarmth/CUJBench-Distillation/releases/tag/v1.0.0)均可免登录下载。Git 克隆只会取得源码。以下命令适用于 Linux x86_64 和 Bash，会另外下载并校验材料包。工作区放在代码目录外，请替换成自己的模型路径。
 
 ```bash
 umask 077
-gh repo clone Luwarmth/CUJBench-Distillation
+git clone https://github.com/Luwarmth/CUJBench-Distillation.git
 cd CUJBench-Distillation
 export WORK="$HOME/cujbench-opd-01"
 export STUDENT=/models/Qwen3.5-9B
 export TEACHER=/models/Qwen3.8-27B
 mkdir -p "$WORK"
-gh release download v1.0.0 --repo Luwarmth/CUJBench-Distillation --dir "$WORK"
-(cd "$WORK" && sha256sum -c SHA256SUMS.txt)
+(
+  set -e
+  cd "$WORK"
+  base=https://github.com/Luwarmth/CUJBench-Distillation/releases/download/v1.0.0
+  for file in CUJBench-text-P0-87.tar.gz CUJBench-tools-linux-x64.tar SHA256SUMS.txt
+  do
+    curl -fL --retry 3 "$base/$file" -o "$file"
+  done
+  sha256sum -c SHA256SUMS.txt
+)
 ```
 
-没有 gh 时，从[私有 Release](https://github.com/Luwarmth/CUJBench-Distillation/releases/tag/v1.0.0)下载源码、`CUJBench-text-P0-87.tar.gz`、`CUJBench-tools-linux-x64.tar` 和 `SHA256SUMS.txt`。解开源码，另外三个文件放到 `$WORK`，保持文件名。也可在获准的机器上下载后内部传到训练机。无需把 GitHub 凭据写入项目。
+也可以用浏览器下载[源码 ZIP](https://github.com/Luwarmth/CUJBench-Distillation/archive/refs/heads/main.zip) 和 [Release 中的三个附件](https://github.com/Luwarmth/CUJBench-Distillation/releases/tag/v1.0.0)。解压源码并进入源码目录，按上面示例设置三个环境变量。把三个附件原样放到 `$WORK`，执行 `(cd "$WORK" && sha256sum -c SHA256SUMS.txt)`。两个材料包都显示 `OK` 后再继续。
 
 ## 2. 准备 Python 和配置
 

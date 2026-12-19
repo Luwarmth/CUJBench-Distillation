@@ -8,13 +8,13 @@
 | --- | --- | --- |
 | Python、运行命令、测试 | `opd/`、`p0/`、`scripts/`、`tests/` | 核心单测、小型 Qwen 测试和 CPU 数值检查 |
 | 原划分及校验清单 | `materials/split.json`、`benchmark.sha256.json`、`origin.json` | 51 TRAIN、17 DEV、17 TEST、2 健康，互不交叉。TRAIN 顺序固定 |
-| 文本数据和原评分器 | 私有 Release 的 `CUJBench-text-P0-87.tar.gz` | 9,646,437 字节，解包后逐文件校验 |
-| Linux x86_64 工具 | 私有 Release 的 `CUJBench-tools-linux-x64.tar` | 60 个原始 npm 包，逐个按 `tools.lock.json` 核对 SHA-512。不会运行安装钩子 |
+| 文本数据和原评分器 | Release 的 `CUJBench-text-P0-87.tar.gz` | 9,646,437 字节，解包后逐文件校验 |
+| Linux x86_64 工具 | Release 的 `CUJBench-tools-linux-x64.tar` | 60 个原始 npm 包，逐个按 `tools.lock.json` 核对 SHA-512。不会运行安装钩子 |
 | 版本与完整性 | `materials/release.json` 和 Release 的 `SHA256SUMS.txt` | 数据与工具包外层 SHA-256 |
 | Qwen 权重 | 由接手机器提供的两个可读目录 | 下文给出模型规格。仓库不含权重 |
 | Python 及依赖 | 两套 Python 3.11 环境，分别安装 `requirements.txt` 和 `requirements-mcp.txt` | GPU 驱动、匹配的 Torch 和 Python 包需由镜像或本地缓存提供 |
 
-原始数据和评分真值在私有附件内。不要转存到公开仓库、个人公开网盘或日志平台。工具包保留原始发行包中的许可证及说明。没有把个人登录配置、API 密钥或运行轨迹放进交付材料。
+文本数据包包含原始数据和评分真值。评测时请保持真值与模型输入隔离。工具包保留原始发行包中的许可证及说明。没有把个人登录配置、API 密钥或运行轨迹放进交付材料。
 
 ## 数据目录
 
@@ -84,7 +84,7 @@ python -m opd.report "$WORK/formal.json" --step 26 --split test --out "$WORK/rep
 
 | 现象 | 处理 |
 | --- | --- |
-| 权限、404 或附件缺失 | 核对已获私有仓库读取权限及所用账号。附件在 Release 中，Git 克隆不会自动带出附件 |
+| 404 或附件缺失 | 核对 [v1.0.0](https://github.com/Luwarmth/CUJBench-Distillation/releases/tag/v1.0.0) 的附件名称和下载路径。Git 克隆不会自动带出附件 |
 | 包下载中断 | 使用已下载的工具附件离线恢复，或重用同一个工具缓存。校验失败时重新获取对应文件 |
 | `missing/changed` 或 `taxonomy link` | 保留旧版，改用数据附件解到新目录。不要修改校验表绕过检查 |
 | MCP 启动失败 | `mcp_python` 填虚拟环境中的 Python 路径，保留软链接。检查依赖、目录执行权限和回环端口 |
